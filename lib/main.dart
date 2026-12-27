@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -22,6 +23,7 @@ class Note {
   final String title;
   final String body;
   final int colorIndex;
+  final bool pinned;
   final DateTime updated;
 
   Note({
@@ -29,6 +31,7 @@ class Note {
     required this.title,
     required this.body,
     required this.colorIndex,
+    required this.pinned,
     required this.updated,
   });
 
@@ -37,6 +40,7 @@ class Note {
         'title': title,
         'body': body,
         'colorIndex': colorIndex,
+        'pinned': pinned,
         'updated': updated.toIso8601String(),
       };
 
@@ -45,6 +49,7 @@ class Note {
         title: j['title'],
         body: j['body'],
         colorIndex: j['colorIndex'],
+        pinned: j['pinned'] ?? false,
         updated: DateTime.parse(j['updated']),
       );
 }
@@ -100,12 +105,46 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  void _sort() => notes.sort((a, b) => b.updated.compareTo(a.updated));
+  void _sort() => notes.sort((a, b) {
+        if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+        return b.updated.compareTo(a.updated);
+      });
+
+  String _encode() => jsonEncode(notes.map((n) => n.toJson()).toList());
 
   Future<void> _save() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-        'notes', jsonEncode(notes.map((n) => n.toJson()).toList()));
+    await prefs.setString('notes', _encode());
+  }
+
+  void _message(String text) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _backup() async {
+    await Clipboard.setData(ClipboardData(text: _encode()));
+    if (!mounted) return;
+    _message('Backup copied. Paste it somewhere safe.');
+  }
+
+  Future<void> _restore() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    try {
+      final list = jsonDecode(data?.text ?? '') as List;
+      final restored = list.map((e) => Note.fromJson(e)).toList();
+      setState(() {
+        for (final note in restored) {
+          if (!notes.any((n) => n.id == note.id)) notes.add(note);
+        }
+        _sort();
+      });
+      _save();
+      _message('Notes restored');
+    } catch (_) {
+      _message('Copy your backup text first, then try again');
+    }
   }
 
   Future<void> _openEditor([Note? note]) async {
@@ -129,12 +168,8 @@ class _HomePageState extends State<HomePage> {
     );
     if (result == null) return;
     setState(() {
-      final i = notes.indexWhere((n) => n.id == result.id);
-      if (i >= 0) {
-        notes[i] = result;
-      } else {
-        notes.add(result);
-      }
+      notes.removeWhere((n) => n.id == result.id);
+      notes.add(result);
       _sort();
     });
     _save();
@@ -178,10 +213,25 @@ class _HomePageState extends State<HomePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('My Notes',
-                  style: GoogleFonts.poppins(
-                      fontSize: 32, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text('My Notes',
+                        style: GoogleFonts.poppins(
+                            fontSize: 32, fontWeight: FontWeight.w700)),
+                  ),
+                  PopupMenuButton<String>(
+                    onSelected: (v) => v == 'backup' ? _backup() : _restore(),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                          value: 'backup', child: Text('Copy backup')),
+                      PopupMenuItem(
+                          value: 'restore',
+                          child: Text('Restore from clipboard')),
+                    ],
+                  ),
+                ],
+              ),
               Text('${notes.length} notes',
                   style: const TextStyle(color: Colors.white54)),
               const SizedBox(height: 18),
@@ -248,12 +298,21 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              n.title.isEmpty ? 'Untitled' : n.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.poppins(
-                  fontSize: 17, fontWeight: FontWeight.w600),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    n.title.isEmpty ? 'Untitled' : n.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.poppins(
+                        fontSize: 17, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                if (n.pinned)
+                  const Icon(Icons.push_pin_rounded, size: 16, color: accent),
+              ],
             ),
             const SizedBox(height: 8),
             Expanded(
@@ -282,6 +341,8 @@ class _EditorPageState extends State<EditorPage> {
   late final TextEditingController title;
   late final TextEditingController body;
   late int colorIndex;
+  late bool pinned;
+  double fontSize = 16;
 
   @override
   void initState() {
@@ -289,6 +350,8 @@ class _EditorPageState extends State<EditorPage> {
     title = TextEditingController(text: widget.note?.title ?? '');
     body = TextEditingController(text: widget.note?.body ?? '');
     colorIndex = widget.note?.colorIndex ?? 0;
+    pinned = widget.note?.pinned ?? false;
+    _loadFontSize();
   }
 
   @override
@@ -296,6 +359,21 @@ class _EditorPageState extends State<EditorPage> {
     title.dispose();
     body.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadFontSize() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() => fontSize = prefs.getDouble('fontSize') ?? 16);
+  }
+
+  Future<void> _nextFontSize() async {
+    const sizes = [14.0, 16.0, 19.0, 22.0];
+    setState(() {
+      fontSize = sizes[(sizes.indexOf(fontSize) + 1) % sizes.length];
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('fontSize', fontSize);
   }
 
   Note? _result() {
@@ -306,6 +384,7 @@ class _EditorPageState extends State<EditorPage> {
       title: title.text,
       body: body.text,
       colorIndex: colorIndex,
+      pinned: pinned,
       updated: DateTime.now(),
     );
   }
@@ -329,6 +408,19 @@ class _EditorPageState extends State<EditorPage> {
               icon: const Icon(Icons.arrow_back_ios_new_rounded),
               onPressed: () => Navigator.of(context).pop(_result()),
             ),
+            actions: [
+              IconButton(
+                tooltip: 'Text size',
+                icon: const Icon(Icons.format_size_rounded),
+                onPressed: _nextFontSize,
+              ),
+              IconButton(
+                tooltip: 'Pin note',
+                icon: Icon(
+                    pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined),
+                onPressed: () => setState(() => pinned = !pinned),
+              ),
+            ],
           ),
           body: SafeArea(
             child: Padding(
@@ -350,7 +442,8 @@ class _EditorPageState extends State<EditorPage> {
                       maxLines: null,
                       expands: true,
                       textAlignVertical: TextAlignVertical.top,
-                      style: GoogleFonts.poppins(fontSize: 16, height: 1.6),
+                      style:
+                          GoogleFonts.poppins(fontSize: fontSize, height: 1.6),
                       decoration: const InputDecoration(
                         hintText: 'Start writing...',
                         border: InputBorder.none,
