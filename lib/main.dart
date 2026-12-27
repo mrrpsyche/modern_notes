@@ -409,6 +409,11 @@ class _EditorPageState extends State<EditorPage> {
               onPressed: () => Navigator.of(context).pop(_result()),
             ),
             actions: [
+                           TextButton.icon(
+                onPressed: () => Navigator.of(context).pop(_result()),
+                icon: const Icon(Icons.check_rounded),
+                label: const Text('Save'),
+              ),
               IconButton(
                 tooltip: 'Text size',
                 icon: const Icon(Icons.format_size_rounded),
