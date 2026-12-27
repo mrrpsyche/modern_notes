@@ -2,12 +2,12 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() => runApp(const NotesApp());
 
 const accent = Color(0xFF8B7CFF);
+const files = MethodChannel('modern_notes/files');
 
 const noteColors = [
   Color(0xFF2A2D3E),
@@ -18,6 +18,27 @@ const noteColors = [
   Color(0xFF3A3524),
 ];
 
+Future<bool> confirm(BuildContext context, String title, String yes,
+    [String no = 'Cancel']) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(title),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: Text(no),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text(yes),
+        ),
+      ],
+    ),
+  );
+  return ok == true;
+}
+
 class Note {
   final String id;
   final String title;
@@ -25,6 +46,7 @@ class Note {
   final int colorIndex;
   final bool pinned;
   final DateTime updated;
+  bool deleted;
 
   Note({
     required this.id,
@@ -33,6 +55,7 @@ class Note {
     required this.colorIndex,
     required this.pinned,
     required this.updated,
+    this.deleted = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -42,6 +65,7 @@ class Note {
         'colorIndex': colorIndex,
         'pinned': pinned,
         'updated': updated.toIso8601String(),
+        'deleted': deleted,
       };
 
   factory Note.fromJson(Map<String, dynamic> j) => Note(
@@ -51,6 +75,7 @@ class Note {
         colorIndex: j['colorIndex'],
         pinned: j['pinned'] ?? false,
         updated: DateTime.parse(j['updated']),
+        deleted: j['deleted'] ?? false,
       );
 }
 
@@ -64,13 +89,12 @@ class NotesApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
+        fontFamily: 'Poppins',
         scaffoldBackgroundColor: const Color(0xFF12131A),
         colorScheme: const ColorScheme.dark(
           primary: accent,
           surface: Color(0xFF1A1B25),
         ),
-        textTheme: GoogleFonts.poppinsTextTheme(ThemeData.dark().textTheme),
-        useMaterial3: true,
       ),
       home: const HomePage(),
     );
@@ -87,6 +111,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   List<Note> notes = [];
   String query = '';
+  bool listView = false;
 
   @override
   void initState() {
@@ -96,10 +121,9 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('notes');
-    if (raw == null) return;
-    final list = jsonDecode(raw) as List;
+    final list = jsonDecode(prefs.getString('notes') ?? '[]') as List;
     setState(() {
+      listView = prefs.getBool('listView') ?? false;
       notes = list.map((e) => Note.fromJson(e)).toList();
       _sort();
     });
@@ -117,33 +141,89 @@ class _HomePageState extends State<HomePage> {
     await prefs.setString('notes', _encode());
   }
 
-  void _message(String text) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(text)));
+  void _update(VoidCallback change) {
+    setState(() {
+      change();
+      _sort();
+    });
+    _save();
   }
 
-  Future<void> _backup() async {
-    await Clipboard.setData(ClipboardData(text: _encode()));
-    if (!mounted) return;
-    _message('Backup copied. Paste it somewhere safe.');
+  void _message(String text, {SnackBarAction? action}) {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(content: Text(text), action: action, persist: false),
+    );
   }
 
-  Future<void> _restore() async {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    if (!mounted) return;
+  Future<void> _toggleView() async {
+    setState(() => listView = !listView);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('listView', listView);
+  }
+
+  void _trash(Note note) {
+    _update(() => note.deleted = true);
+    _message(
+      'Moved to Trash',
+      action: SnackBarAction(
+        label: 'Undo',
+        onPressed: () => _update(() => note.deleted = false),
+      ),
+    );
+  }
+
+  Future<void> _openTrash() async {
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) =>
+            TrashPage(notes: notes, onChanged: () => _update(() {})),
+      ),
+    );
+  }
+
+  Future<void> _saveBackup() async {
     try {
-      final list = jsonDecode(data?.text ?? '') as List;
+      final saved = await files.invokeMethod<String>('save', _encode());
+      if (mounted && saved != null) _message('Backup saved');
+    } on PlatformException {
+      if (mounted) _message('Could not save the backup');
+    }
+  }
+
+  Future<void> _restoreFile() async {
+    try {
+      final text = await files.invokeMethod<String>('open');
+      if (mounted && text != null) _restore(text);
+    } on PlatformException {
+      if (mounted) _message('Could not read that file');
+    }
+  }
+
+  Future<void> _restoreClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (mounted) _restore(data?.text ?? '');
+  }
+
+  void _restore(String text) {
+    try {
+      final list = jsonDecode(text) as List;
       final restored = list.map((e) => Note.fromJson(e)).toList();
-      setState(() {
+      _update(() {
         for (final note in restored) {
-          if (!notes.any((n) => n.id == note.id)) notes.add(note);
+          final i = notes.indexWhere((n) => n.id == note.id);
+          if (i < 0) {
+            notes.add(note);
+          } else if (notes[i].deleted) {
+            notes[i] = note;
+          }
         }
-        _sort();
       });
-      _save();
       _message('Notes restored');
     } catch (_) {
-      _message('Copy your backup text first, then try again');
+      _message('That is not a notes backup');
     }
   }
 
@@ -167,40 +247,17 @@ class _HomePageState extends State<HomePage> {
       ),
     );
     if (result == null) return;
-    setState(() {
+    _update(() {
       notes.removeWhere((n) => n.id == result.id);
       notes.add(result);
-      _sort();
     });
-    _save();
-  }
-
-  Future<void> _confirmDelete(Note note) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete note?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    setState(() => notes.removeWhere((n) => n.id == note.id));
-    _save();
   }
 
   @override
   Widget build(BuildContext context) {
     final q = query.toLowerCase();
-    final shown = notes
+    final active = notes.where((n) => !n.deleted).toList();
+    final shown = active
         .where((n) =>
             n.title.toLowerCase().contains(q) ||
             n.body.toLowerCase().contains(q))
@@ -215,24 +272,37 @@ class _HomePageState extends State<HomePage> {
             children: [
               Row(
                 children: [
-                  Expanded(
+                  const Expanded(
                     child: Text('My Notes',
-                        style: GoogleFonts.poppins(
-                            fontSize: 32, fontWeight: FontWeight.w700)),
+                        style: TextStyle(
+                            fontSize: 30, fontWeight: FontWeight.w700)),
                   ),
-                  PopupMenuButton<String>(
-                    onSelected: (v) => v == 'backup' ? _backup() : _restore(),
-                    itemBuilder: (_) => const [
+                  IconButton(
+                    tooltip: listView ? 'Grid view' : 'List view',
+                    icon: Icon(listView
+                        ? Icons.grid_view_rounded
+                        : Icons.view_agenda_rounded),
+                    onPressed: _toggleView,
+                  ),
+                  PopupMenuButton<VoidCallback>(
+                    onSelected: (action) => action(),
+                    itemBuilder: (_) => [
                       PopupMenuItem(
-                          value: 'backup', child: Text('Copy backup')),
+                          value: _saveBackup,
+                          child: const Text('Save backup file')),
                       PopupMenuItem(
-                          value: 'restore',
-                          child: Text('Restore from clipboard')),
+                          value: _restoreFile,
+                          child: const Text('Restore from file')),
+                      PopupMenuItem(
+                          value: _restoreClipboard,
+                          child: const Text('Restore from clipboard')),
+                      PopupMenuItem(
+                          value: _openTrash, child: const Text('Trash')),
                     ],
                   ),
                 ],
               ),
-              Text('${notes.length} notes',
+              Text('${active.length} notes',
                   style: const TextStyle(color: Colors.white54)),
               const SizedBox(height: 18),
               Container(
@@ -257,19 +327,28 @@ class _HomePageState extends State<HomePage> {
                         child: Text('No notes to show',
                             style: TextStyle(color: Colors.white38)),
                       )
-                    : GridView.builder(
-                        physics: const BouncingScrollPhysics(),
-                        padding: const EdgeInsets.only(bottom: 90),
-                        gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
-                          mainAxisSpacing: 14,
-                          crossAxisSpacing: 14,
-                          childAspectRatio: 0.85,
-                        ),
-                        itemCount: shown.length,
-                        itemBuilder: (_, i) => _card(shown[i]),
-                      ),
+                    : listView
+                        ? ListView.separated(
+                            padding: const EdgeInsets.only(bottom: 90),
+                            itemCount: shown.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(height: 12),
+                            itemBuilder: (_, i) => SizedBox(
+                                height: 130, child: _card(shown[i])),
+                          )
+                        : GridView.builder(
+                            physics: const BouncingScrollPhysics(),
+                            padding: const EdgeInsets.only(bottom: 90),
+                            gridDelegate:
+                                const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 2,
+                              mainAxisSpacing: 14,
+                              crossAxisSpacing: 14,
+                              childAspectRatio: 0.85,
+                            ),
+                            itemCount: shown.length,
+                            itemBuilder: (_, i) => _card(shown[i]),
+                          ),
               ),
             ],
           ),
@@ -288,7 +367,7 @@ class _HomePageState extends State<HomePage> {
   Widget _card(Note n) {
     return GestureDetector(
       onTap: () => _openEditor(n),
-      onLongPress: () => _confirmDelete(n),
+      onLongPress: () => _trash(n),
       child: Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
@@ -306,7 +385,7 @@ class _HomePageState extends State<HomePage> {
                     n.title.isEmpty ? 'Untitled' : n.title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.poppins(
+                    style: const TextStyle(
                         fontSize: 17, fontWeight: FontWeight.w600),
                   ),
                 ),
@@ -325,6 +404,64 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class TrashPage extends StatefulWidget {
+  final List<Note> notes;
+  final VoidCallback onChanged;
+  const TrashPage({super.key, required this.notes, required this.onChanged});
+
+  @override
+  State<TrashPage> createState() => _TrashPageState();
+}
+
+class _TrashPageState extends State<TrashPage> {
+  void _restore(Note note) {
+    setState(() => note.deleted = false);
+    widget.onChanged();
+  }
+
+  Future<void> _deleteForever(Note note) async {
+    final ok = await confirm(context, 'Delete forever?', 'Delete');
+    if (!ok || !mounted) return;
+    setState(() => widget.notes.remove(note));
+    widget.onChanged();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final deleted = widget.notes.where((n) => n.deleted).toList();
+    return Scaffold(
+      appBar: AppBar(title: const Text('Trash')),
+      body: deleted.isEmpty
+          ? const Center(child: Text('Trash is empty'))
+          : ListView(
+              children: [
+                for (final n in deleted)
+                  ListTile(
+                    title: Text(n.title.isEmpty ? 'Untitled' : n.title),
+                    subtitle: Text(n.body,
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Restore',
+                          icon: const Icon(Icons.restore_rounded),
+                          onPressed: () => _restore(n),
+                        ),
+                        IconButton(
+                          tooltip: 'Delete forever',
+                          icon: const Icon(Icons.delete_forever_rounded),
+                          onPressed: () => _deleteForever(n),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
     );
   }
 }
@@ -376,35 +513,6 @@ class _EditorPageState extends State<EditorPage> {
     await prefs.setDouble('fontSize', fontSize);
   }
 
-  bool get _changed =>
-      title.text != (widget.note?.title ?? '') ||
-      body.text != (widget.note?.body ?? '') ||
-      colorIndex != (widget.note?.colorIndex ?? 0) ||
-      pinned != (widget.note?.pinned ?? false);
-
-  Future<void> _leave() async {
-    if (_changed) {
-      final discard = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Discard changes?'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Keep editing'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Discard'),
-            ),
-          ],
-        ),
-      );
-      if (discard != true) return;
-    }
-    if (mounted) Navigator.of(context).pop();
-  }
-
   Note? _result() {
     final empty = title.text.trim().isEmpty && body.text.trim().isEmpty;
     if (widget.note == null && empty) return null;
@@ -418,6 +526,29 @@ class _EditorPageState extends State<EditorPage> {
     );
   }
 
+  bool get _changed =>
+      title.text != (widget.note?.title ?? '') ||
+      body.text != (widget.note?.body ?? '') ||
+      colorIndex != (widget.note?.colorIndex ?? 0) ||
+      pinned != (widget.note?.pinned ?? false);
+
+  Future<void> _leave() async {
+    if (_changed &&
+        !await confirm(
+            context, 'Discard changes?', 'Discard', 'Keep editing')) {
+      return;
+    }
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _share() async {
+    final text = [title.text, body.text]
+        .where((t) => t.trim().isNotEmpty)
+        .join('\n\n');
+    if (text.isEmpty) return;
+    await files.invokeMethod('share', text);
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
@@ -427,7 +558,7 @@ class _EditorPageState extends State<EditorPage> {
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 300),
-        color: noteColors[colorIndex],
+        color: noteColors[colorIndex % noteColors.length],
         child: Scaffold(
           backgroundColor: Colors.transparent,
           appBar: AppBar(
@@ -438,10 +569,15 @@ class _EditorPageState extends State<EditorPage> {
               onPressed: _leave,
             ),
             actions: [
-                           TextButton.icon(
+              TextButton.icon(
                 onPressed: () => Navigator.of(context).pop(_result()),
                 icon: const Icon(Icons.check_rounded),
                 label: const Text('Save'),
+              ),
+              IconButton(
+                tooltip: 'Share',
+                icon: const Icon(Icons.share_rounded),
+                onPressed: _share,
               ),
               IconButton(
                 tooltip: 'Text size',
@@ -463,7 +599,7 @@ class _EditorPageState extends State<EditorPage> {
                 children: [
                   TextField(
                     controller: title,
-                    style: GoogleFonts.poppins(
+                    style: const TextStyle(
                         fontSize: 26, fontWeight: FontWeight.w700),
                     decoration: const InputDecoration(
                       hintText: 'Title',
@@ -476,8 +612,7 @@ class _EditorPageState extends State<EditorPage> {
                       maxLines: null,
                       expands: true,
                       textAlignVertical: TextAlignVertical.top,
-                      style:
-                          GoogleFonts.poppins(fontSize: fontSize, height: 1.6),
+                      style: TextStyle(fontSize: fontSize, height: 1.6),
                       decoration: const InputDecoration(
                         hintText: 'Start writing...',
                         border: InputBorder.none,

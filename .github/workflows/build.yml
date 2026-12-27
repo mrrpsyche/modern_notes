@@ -24,11 +24,13 @@ jobs:
       - name: Generate Android project
         run: flutter create --platforms=android --project-name modern_notes .
 
-      - name: Set app name and allow internet for fonts
+      - name: Add app name, icon, splash screen and file support
         run: |
-          M=android/app/src/main/AndroidManifest.xml
-          sed -i 's|android:label="modern_notes"|android:label="My Notes"|' $M
-          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' $M
+          APP=android/app/src/main
+          cp -r android_res/. $APP/res/
+          cp android_src/MainActivity.kt $APP/kotlin/com/example/modern_notes/MainActivity.kt
+          sed -i 's|android:label="modern_notes"|android:label="My Notes"|' $APP/AndroidManifest.xml
+          sed -i 's|@mipmap/ic_launcher|@drawable/app_icon|' $APP/AndroidManifest.xml
 
       - name: Use permanent signing key
         env:
