@@ -8,7 +8,7 @@ A simple dark-theme notepad app for Android, made with Flutter.
 - Search
 - Smooth page animations
 - Long-press a note to delete it
-- Notes are stored on the phone and saved when you leave the editor
+- Notes are stored on the phone and saved when you tap Save
 
 ## Download
 

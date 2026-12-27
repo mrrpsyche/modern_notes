@@ -376,6 +376,35 @@ class _EditorPageState extends State<EditorPage> {
     await prefs.setDouble('fontSize', fontSize);
   }
 
+  bool get _changed =>
+      title.text != (widget.note?.title ?? '') ||
+      body.text != (widget.note?.body ?? '') ||
+      colorIndex != (widget.note?.colorIndex ?? 0) ||
+      pinned != (widget.note?.pinned ?? false);
+
+  Future<void> _leave() async {
+    if (_changed) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Discard changes?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Keep editing'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Discard'),
+            ),
+          ],
+        ),
+      );
+      if (discard != true) return;
+    }
+    if (mounted) Navigator.of(context).pop();
+  }
+
   Note? _result() {
     final empty = title.text.trim().isEmpty && body.text.trim().isEmpty;
     if (widget.note == null && empty) return null;
@@ -394,7 +423,7 @@ class _EditorPageState extends State<EditorPage> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) Navigator.of(context).pop(_result());
+        if (!didPop) _leave();
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 300),
@@ -406,7 +435,7 @@ class _EditorPageState extends State<EditorPage> {
             elevation: 0,
             leading: IconButton(
               icon: const Icon(Icons.arrow_back_ios_new_rounded),
-              onPressed: () => Navigator.of(context).pop(_result()),
+              onPressed: _leave,
             ),
             actions: [
                            TextButton.icon(
