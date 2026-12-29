@@ -7,7 +7,7 @@ A simple dark-theme notepad app for Android, made with Flutter.
 - Colourful note cards in a grid
 - Search
 - Smooth page animations
-- Long-press a note to move it to Trash
+- Long-press a note to share or delete it
 - Notes are stored on the phone and saved when you tap Save
 
 ## Download

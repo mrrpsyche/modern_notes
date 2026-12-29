@@ -1,7 +1,7 @@
 name: modern_notes
 description: A simple dark-theme notepad app.
 publish_to: none
-version: 1.4.0+6
+version: 1.5.0+7
 
 environment:
   sdk: ^3.8.0

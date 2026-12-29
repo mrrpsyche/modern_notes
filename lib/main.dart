@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -202,9 +203,56 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _restoreClipboard() async {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    if (mounted) _restore(data?.text ?? '');
+  Future<void> _share(Note note) async {
+    final text = [note.title, note.body]
+        .where((t) => t.trim().isNotEmpty)
+        .join('\n\n');
+    if (text.isNotEmpty) await files.invokeMethod('share', text);
+  }
+
+  Future<void> _noteMenu(Note note, Offset at) async {
+    final screen = MediaQuery.sizeOf(context);
+    final choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+          at.dx, at.dy, screen.width - at.dx, screen.height - at.dy),
+      items: const [
+        PopupMenuItem(value: 'share', child: Text('Share')),
+        PopupMenuItem(value: 'delete', child: Text('Delete')),
+      ],
+    );
+    if (!mounted) return;
+    if (choice == 'share') await _share(note);
+    if (choice == 'delete') _trash(note);
+  }
+
+  Future<void> _textSize() async {
+    final prefs = await SharedPreferences.getInstance();
+    final current = prefs.getDouble('fontSize') ?? 16.0;
+    if (!mounted) return;
+    const sizes = {
+      'Small': 14.0,
+      'Medium': 16.0,
+      'Large': 19.0,
+      'Extra large': 22.0,
+    };
+    final size = await showDialog<double>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Text size'),
+        children: [
+          for (final entry in sizes.entries)
+            ListTile(
+              title: Text(entry.key, style: TextStyle(fontSize: entry.value)),
+              trailing: entry.value == current
+                  ? const Icon(Icons.check_rounded, color: accent)
+                  : null,
+              onTap: () => Navigator.pop(ctx, entry.value),
+            ),
+        ],
+      ),
+    );
+    if (size != null) await prefs.setDouble('fontSize', size);
   }
 
   void _restore(String text) {
@@ -294,8 +342,8 @@ class _HomePageState extends State<HomePage> {
                           value: _restoreFile,
                           child: const Text('Restore from file')),
                       PopupMenuItem(
-                          value: _restoreClipboard,
-                          child: const Text('Restore from clipboard')),
+                          value: _textSize,
+                          child: const Text('Text size')),
                       PopupMenuItem(
                           value: _openTrash, child: const Text('Trash')),
                     ],
@@ -367,7 +415,7 @@ class _HomePageState extends State<HomePage> {
   Widget _card(Note n) {
     return GestureDetector(
       onTap: () => _openEditor(n),
-      onLongPress: () => _trash(n),
+      onLongPressStart: (press) => _noteMenu(n, press.globalPosition),
       child: Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
@@ -486,7 +534,8 @@ class _EditorPageState extends State<EditorPage> {
     super.initState();
     title = TextEditingController(text: widget.note?.title ?? '');
     body = TextEditingController(text: widget.note?.body ?? '');
-    colorIndex = widget.note?.colorIndex ?? 0;
+    colorIndex =
+        widget.note?.colorIndex ?? Random().nextInt(noteColors.length);
     pinned = widget.note?.pinned ?? false;
     _loadFontSize();
   }
@@ -502,15 +551,6 @@ class _EditorPageState extends State<EditorPage> {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
     setState(() => fontSize = prefs.getDouble('fontSize') ?? 16);
-  }
-
-  Future<void> _nextFontSize() async {
-    const sizes = [14.0, 16.0, 19.0, 22.0];
-    setState(() {
-      fontSize = sizes[(sizes.indexOf(fontSize) + 1) % sizes.length];
-    });
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble('fontSize', fontSize);
   }
 
   Note? _result() {
@@ -529,7 +569,6 @@ class _EditorPageState extends State<EditorPage> {
   bool get _changed =>
       title.text != (widget.note?.title ?? '') ||
       body.text != (widget.note?.body ?? '') ||
-      colorIndex != (widget.note?.colorIndex ?? 0) ||
       pinned != (widget.note?.pinned ?? false);
 
   Future<void> _leave() async {
@@ -580,11 +619,6 @@ class _EditorPageState extends State<EditorPage> {
                 onPressed: _share,
               ),
               IconButton(
-                tooltip: 'Text size',
-                icon: const Icon(Icons.format_size_rounded),
-                onPressed: _nextFontSize,
-              ),
-              IconButton(
                 tooltip: 'Pin note',
                 icon: Icon(
                     pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined),
@@ -616,31 +650,6 @@ class _EditorPageState extends State<EditorPage> {
                       decoration: const InputDecoration(
                         hintText: 'Start writing...',
                         border: InputBorder.none,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    height: 64,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: noteColors.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 12),
-                      itemBuilder: (_, i) => GestureDetector(
-                        onTap: () => setState(() => colorIndex = i),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          width: 38,
-                          margin: const EdgeInsets.symmetric(vertical: 13),
-                          decoration: BoxDecoration(
-                            color: noteColors[i],
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color:
-                                  colorIndex == i ? accent : Colors.white24,
-                              width: colorIndex == i ? 3 : 1,
-                            ),
-                          ),
-                        ),
                       ),
                     ),
                   ),
